@@ -296,7 +296,8 @@ tf_config_error_message <- function() {
   message <- paste0(message,
                     "\nYou can install TensorFlow using the install_tensorflow() function.\n")
   base::message(
-    'Hint: To use tensorflow with `py_require()`, call `py_require("tensorflow")` at the start of the R session'
+    "For a managed Python environment, call `tensorflow::py_require_tensorflow()` ",
+    "at the start of a fresh R session."
   )
   message
 }

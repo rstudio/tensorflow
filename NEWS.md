@@ -1,5 +1,13 @@
 # tensorflow (development version)
 
+- `install_tensorflow()` now installs TensorFlow 2.22 by default and selects
+  Python 3.10 through 3.14 for new virtual environments.
+- `py_require_tensorflow()` and `install_tensorflow()` explicitly request
+  TensorBoard, which TensorFlow stopped installing in version 2.21.
+- `py_require_tensorflow()` and `install_tensorflow()` request NumPy < 2.6
+  to avoid an import error in TensorFlow 2.20 through 2.22.1.
+- On Linux ARM64, `py_require_tensorflow()` now requests the CPU wheel
+  published under `tensorflow`.
 - `as_tensor()` preserves large numeric values when converting to `int64`,
   `uint64`, or `uint32`, and avoids an integer overflow error on Windows.
 - `py_require_tensorflow()` no longer adds an obsolete NumPy constraint on

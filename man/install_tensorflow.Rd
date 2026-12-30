@@ -35,12 +35,16 @@ See \strong{Finding Conda} and \code{\link[reticulate:conda_binary]{conda_binary
 
 \item{version}{TensorFlow version to install. Valid values include:
 \itemize{
-\item \code{"default"} installs  2.20
+\item \code{"default"} installs the latest patch release of TensorFlow 2.22.
 \item \code{"release"} installs the latest release version of tensorflow (which may
 be incompatible with the current version of the R package)
 \item A version specification like \code{"2.4"} or \code{"2.4.0"}. Note that if the patch
 version is not supplied, the latest patch release is installed (e.g.,
 \code{"2.4"} today installs version "2.4.2")
+\item For a range such as \code{">=2.20,<2.22"}, pip selects the release. Ranges
+limited to TensorFlow 2.17 or earlier retain the NumPy 1 requirement.
+Automatic Python selection uses the range bounds. Set \code{python_version}
+if you exclude individual releases or need a specific Python.
 \item \code{nightly} for the latest available nightly build.
 \item To any specification, you can append "-cpu" to install the cpu version
 only of the package (e.g., \code{"2.4-cpu"})
@@ -63,10 +67,9 @@ only occur within RStudio).}
 \item{...}{other arguments passed to \code{\link[reticulate:conda-tools]{reticulate::conda_install()}} or
 \code{\link[reticulate:virtualenv-tools]{reticulate::virtualenv_install()}}, depending on the \code{method} used.}
 
-\item{cuda}{logical \code{TRUE} or \code{FALSE}. If \code{install_tensorflow()} detects the
-platform is Linux, an Nvidia GPU is available, and the TensorFlow version
-is 2.14 (the default), it will install also install the required CUDA
-libraries through pip.}
+\item{cuda}{Whether to install the required CUDA libraries through pip.
+By default, \code{install_tensorflow()} installs them on Linux when it detects
+an NVIDIA GPU and the requested TensorFlow version is 2.14 or later.}
 
 \item{metal}{Whether to install \code{tensorflow-metal} pip package on Arm Macs.
 This enables tensorflow to use the GPU. Pass a string to install a specific
@@ -78,19 +81,18 @@ packages and reinstall all already installed python packages.}
 \item{new_env}{If \code{TRUE}, any existing Python virtual environment and/or
 conda environment specified by \code{envname} is deleted first.}
 
-\item{python_version}{Select the Python that will be used to create the
-virtualenv. Pass a string with version constraints like \code{"3.8"}, or
-\code{">=3.9,<=3.11"} or a file path to a \code{python} executable like
-\code{"/path/to/bin/python3"}. The supplied value is passed on to
-\code{reticulate::virtualenv_starter()}. Note that the Python version must be
-compatible with the requested TensorFlow version, documented here:
+\item{python_version}{Select the Python used to create the virtualenv.
+For TensorFlow 2.22, reticulate selects Python 3.10 through 3.14 by default.
+Supply a version such as \code{"3.13"}, a constraint such as \code{">=3.10,<3.15"},
+or a path to a Python executable such as \code{"/path/to/bin/python3"}.
+The supplied value is passed to \code{reticulate::virtualenv_starter()}.
+The Python version must be compatible with the requested TensorFlow version.
+See the TensorFlow system requirements at
 \url{https://www.tensorflow.org/install/pip#system-requirements}}
 
-\item{use_gpu}{Only consulted if on Linux. It has no effect on macOS or
-Windows. If \code{NA}, the R package will attempt to detect a GPU. If a GPU is
-detected, then this is taken as \code{TRUE}, \code{FALSE} otherwise. If \code{TRUE}, then
-\code{tensorflow[and-cuda]} is declared, otherwise, \code{tensorflow-cpu} is declared
-via \code{py_require()}.}
+\item{use_gpu}{On Linux, set to \code{TRUE} to request \code{tensorflow[and-cuda]}
+or \code{FALSE} for CPU only. The default (\code{NA}) detects whether a GPU is
+available. This argument has no effect on macOS or Windows.}
 }
 \description{
 \code{py_require_tensorflow()} declares the Python packages needed to use
@@ -110,8 +112,8 @@ do not need to install Python packages or configure a Python environment
 manually.
 
 In most circumstances, creating a persistent virtual environment by calling
-\code{install_tensorflow()} is no longer necessary. In a future package update
-this will by default be done in tensorflow's \code{.onLoad} hook.
+\code{install_tensorflow()} is no longer necessary. If you select a Python
+environment yourself, \code{py_require_tensorflow()} leaves its packages unchanged.
 
 The \code{py_require_tensorflow()} function can dynamically modify the Python
 requirements to enable usage of a GPU if one is available and usable by the R
@@ -120,25 +122,29 @@ session.
 The Python packages registered with \code{py_require()} by
 \code{py_require_tensorflow()}:
 \itemize{
-\item On Linux: if a GPU is detected: \code{"tensorflow[and-cuda]"}, otherwise,
-\code{"tensorflow-cpu"}.
+\item On Linux, a detected GPU selects \code{"tensorflow[and-cuda]"}. CPU-only
+environments use \code{"tensorflow-cpu"} on x86-64 and \code{"tensorflow"} on ARM64.
 \item On macOS: \code{"tensorflow"} is declared. The default package is not capable
 of using the GPU. To enable TensorFlow usage of the GPU, call
 \code{reticulate::py_require("tensorflow-metal")} before reticulate has
 initialized Python. Note that not all features of TensorFlow work correctly
 if \code{tensorflow-metal} is installed. There are known issues with random number
 generators like \code{tf$random$stateless_uniform()}, likely others as well.
-\item On Windows: \code{"tensorflow"} is declared. TensorFlow's package metadata
-determines the compatible NumPy versions. TensorFlow 2.10 was the last
-release with GPU support on native Windows. To use a GPU with newer
-versions, use TensorFlow via WSL.
+\item On Windows: \code{"tensorflow"} is declared. TensorFlow 2.10 was the last
+release with GPU support on native Windows. To use a GPU with newer versions,
+use TensorFlow via WSL.
 }
 
+\code{py_require_tensorflow()} also requests \code{"tensorboard"} for \code{\link[=tensorboard]{tensorboard()}}
+and \code{"numpy<2.6"} because TensorFlow versions 2.20 through 2.22.1 fail to
+import with NumPy 2.6. Calling \code{reticulate::py_require("tensorflow")}
+directly skips these requirements.
+
 \code{install_tensorflow()} remains available for users who want to explicitly
-create a persistent virtual environment. It creates a new virtual environment
-containing the \code{tensorflow} Python package and its direct dependencies. For
-creating a virtual environment with a more complete set of packages that
-includes additional optional dependencies, use \code{\link[keras3:install_keras]{keras3::install_keras()}}.
+create a persistent virtual environment. By default, it installs TensorFlow
+2.22 and TensorBoard. It applies the same NumPy limit to the
+affected releases. To include additional optional dependencies, use
+\code{\link[keras3:install_keras]{keras3::install_keras()}}.
 }
 \section{Custom Installation}{
  \code{install_tensorflow()} or
