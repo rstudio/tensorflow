@@ -20,8 +20,8 @@
 #' manually.
 #'
 #' In most circumstances, creating a persistent virtual environment by calling
-#' `install_tensorflow()` is no longer necessary. In a future package update
-#' this will by default be done in tensorflow's `.onLoad` hook.
+#' `install_tensorflow()` is no longer necessary. If you select a Python
+#' environment yourself, `py_require_tensorflow()` leaves its packages unchanged.
 #'
 #' The `py_require_tensorflow()` function can dynamically modify the Python
 #' requirements to enable usage of a GPU if one is available and usable by the R
@@ -30,8 +30,8 @@
 #' The Python packages registered with `py_require()` by
 #' `py_require_tensorflow()`:
 #'
-#' - On Linux: if a GPU is detected: `"tensorflow[and-cuda]"`, otherwise,
-#' `"tensorflow-cpu"`.
+#' - On Linux, a detected GPU selects `"tensorflow[and-cuda]"`. CPU-only
+#' environments use `"tensorflow-cpu"` on x86-64 and `"tensorflow"` on ARM64.
 #'
 #' - On macOS: `"tensorflow"` is declared. The default package is not capable
 #' of using the GPU. To enable TensorFlow usage of the GPU, call
@@ -40,16 +40,20 @@
 #' if `tensorflow-metal` is installed. There are known issues with random number
 #' generators like `tf$random$stateless_uniform()`, likely others as well.
 #'
-#' - On Windows: `"tensorflow"` is declared. TensorFlow's package metadata
-#' determines the compatible NumPy versions. TensorFlow 2.10 was the last
-#' release with GPU support on native Windows. To use a GPU with newer
-#' versions, use TensorFlow via WSL.
+#' - On Windows: `"tensorflow"` is declared. TensorFlow 2.10 was the last
+#' release with GPU support on native Windows. To use a GPU with newer versions,
+#' use TensorFlow via WSL.
+#'
+#' `py_require_tensorflow()` also requests `"tensorboard"` for [`tensorboard()`]
+#' and `"numpy<2.6"` because TensorFlow versions 2.20 through 2.22.1 fail to
+#' import with NumPy 2.6. Calling `reticulate::py_require("tensorflow")`
+#' directly skips these requirements.
 #'
 #' `install_tensorflow()` remains available for users who want to explicitly
-#' create a persistent virtual environment. It creates a new virtual environment
-#' containing the `tensorflow` Python package and its direct dependencies. For
-#' creating a virtual environment with a more complete set of packages that
-#' includes additional optional dependencies, use [`keras3::install_keras()`].
+#' create a persistent virtual environment. By default, it installs TensorFlow
+#' `r default_version` and TensorBoard. It applies the same NumPy limit to the
+#' affected releases. To include additional optional dependencies, use
+#' [`keras3::install_keras()`].
 #'
 #' @section Custom Installation: `install_tensorflow()` or
 #'   `keras3::install_keras()` isn't required to use tensorflow with the
@@ -92,7 +96,7 @@
 #'
 #' @param version TensorFlow version to install. Valid values include:
 #'
-#'   +  `"default"` installs  `r default_version`
+#'   + `"default"` installs the latest patch release of TensorFlow `r default_version`.
 #'
 #'   + `"release"` installs the latest release version of tensorflow (which may
 #'   be incompatible with the current version of the R package)
@@ -100,6 +104,11 @@
 #'   + A version specification like `"2.4"` or `"2.4.0"`. Note that if the patch
 #'   version is not supplied, the latest patch release is installed (e.g.,
 #'   `"2.4"` today installs version "2.4.2")
+#'
+#'   + For a range such as `">=2.20,<2.22"`, pip selects the release. Ranges
+#'   limited to TensorFlow 2.17 or earlier retain the NumPy 1 requirement.
+#'   Automatic Python selection uses the range bounds. Set `python_version`
+#'   if you exclude individual releases or need a specific Python.
 #'
 #'   + `nightly` for the latest available nightly build.
 #'
@@ -114,21 +123,21 @@
 #' @param restart_session Restart R session after installing (note this will
 #'   only occur within RStudio).
 #'
-#' @param python_version Select the Python that will be used to create the
-#'   virtualenv. Pass a string with version constraints like `"3.8"`, or
-#'   `">=3.9,<=3.11"` or a file path to a `python` executable like
-#'   `"/path/to/bin/python3"`. The supplied value is passed on to
-#'   `reticulate::virtualenv_starter()`. Note that the Python version must be
-#'   compatible with the requested TensorFlow version, documented here:
+#' @param python_version Select the Python used to create the virtualenv.
+#'   For TensorFlow 2.22, reticulate selects Python 3.10 through 3.14 by default.
+#'   Supply a version such as `"3.13"`, a constraint such as `">=3.10,<3.15"`,
+#'   or a path to a Python executable such as `"/path/to/bin/python3"`.
+#'   The supplied value is passed to `reticulate::virtualenv_starter()`.
+#'   The Python version must be compatible with the requested TensorFlow version.
+#'   See the TensorFlow system requirements at
 #'   <https://www.tensorflow.org/install/pip#system-requirements>
 #'
 #' @param conda_python_version Passed to conda (only applicable if `method =
 #'   "conda"`)
 #'
-#' @param cuda logical `TRUE` or `FALSE`. If `install_tensorflow()` detects the
-#'   platform is Linux, an Nvidia GPU is available, and the TensorFlow version
-#'   is 2.14 (the default), it will install also install the required CUDA
-#'   libraries through pip.
+#' @param cuda Whether to install the required CUDA libraries through pip.
+#'   By default, `install_tensorflow()` installs them on Linux when it detects
+#'   an NVIDIA GPU and the requested TensorFlow version is 2.14 or later.
 #'
 #' @param metal Whether to install `tensorflow-metal` pip package on Arm Macs.
 #'   This enables tensorflow to use the GPU. Pass a string to install a specific
@@ -140,11 +149,9 @@
 #' @param new_env If `TRUE`, any existing Python virtual environment and/or
 #'   conda environment specified by `envname` is deleted first.
 #'
-#' @param use_gpu Only consulted if on Linux. It has no effect on macOS or
-#'   Windows. If `NA`, the R package will attempt to detect a GPU. If a GPU is
-#'   detected, then this is taken as `TRUE`, `FALSE` otherwise. If `TRUE`, then
-#'   `tensorflow[and-cuda]` is declared, otherwise, `tensorflow-cpu` is declared
-#'   via `py_require()`.
+#' @param use_gpu On Linux, set to `TRUE` to request `tensorflow[and-cuda]`
+#'   or `FALSE` for CPU only. The default (`NA`) detects whether a GPU is
+#'   available. This argument has no effect on macOS or Windows.
 #'
 #' @param ... other arguments passed to [`reticulate::conda_install()`] or
 #'   [`reticulate::virtualenv_install()`], depending on the `method` used.
@@ -240,13 +247,12 @@ function(method = c("auto", "virtualenv", "conda"),
                            tf_package_spec)
   }
 
+  deps <- tensorflow_dependencies(tf_package_spec)
   packages <- unique(c(
     tf_package_spec,
+    deps$packages,
     as.character(extra_packages)
   ))
-
-  if (isTRUE(extract_numeric_version(version) <= "2.17"))
-    packages <- c("numpy<2", packages)
 
   if (isTRUE(metal)) repeat {
     tf_ver <- extract_numeric_version(tf_package_spec)
@@ -267,29 +273,16 @@ function(method = c("auto", "virtualenv", "conda"),
   }
 
   python_version <- python_version %||% conda_python_version
-  if(method %in% c("auto", "virtualenv") &&
-     is.null(python_version)) {
-
-    # virtualenv_starter() picks the most recent version available, but older
-    # versions of tensorflow typically don't work with the latest Python
-    # release. In general, we're better off picking the oldest Python version available
-    # that works with the current release of tensorflow.
-    # TF 2.13 is compatible with Python <=3.11,>=3.8
-
-    # prefer 3.10 if we have it, otherwise, find 3.9
-    available <- reticulate::virtualenv_starter(version = ">=3.10,<=3.12", all = TRUE)
-    if(!nrow(available))
-      available <- reticulate::virtualenv_starter(version = ">=3.9,<=3.12", all = TRUE)
-    # pick the smallest minor version, ignoring patchlevel
-    if(nrow(available)) {
-      python_version <- min(available$version[, 1:2])
-      ## tf 2.16 supports python 3.12
-    #   if(python_version >= "3.12" && isTRUE(grepl("default", version)))
-    #     stop(
-    #       "The current release version of TensorFlow requires a Python version between 3.9 and 3.11. ",
-    #       "Python versions >=3.12 are not supported. Please use ",
-    #       "`reticulate::install_python('3.10:latest')` or manually install an older version of Python from www.python.org/downloads"
-    #       )
+  if (method %in% c("auto", "virtualenv") && is.null(python_version)) {
+    python_version <- deps$python_version
+    if (is.null(python_version)) {
+      # Keep the existing preference for older releases and custom builds.
+      available <- reticulate::virtualenv_starter(">=3.9,<3.13", all = TRUE)
+      versions <- available$version[, 1:2]
+      if (any(versions >= "3.10"))
+        versions <- versions[versions >= "3.10"]
+      if (length(versions))
+        python_version <- min(versions)
     }
   }
 
@@ -388,7 +381,6 @@ has_gpu <- function() {
 
 
 get_py_requirements <- function(use_gpu = NA) {
-  python_version <- NULL
   packages <- "tensorflow"
 
   if(is_linux()) {
@@ -397,7 +389,8 @@ get_py_requirements <- function(use_gpu = NA) {
 
     if(use_gpu) {
       packages <- "tensorflow[and-cuda]"
-    } else {
+    } else if (Sys.info()[["machine"]] == "x86_64") {
+      # Linux ARM64 CPU wheels are published under tensorflow.
       packages <- "tensorflow-cpu"
     }
 
@@ -412,10 +405,54 @@ get_py_requirements <- function(use_gpu = NA) {
 
   }
 
-  list(packages = packages, python_version = python_version)
+  deps <- tensorflow_dependencies(packages[[1L]])
+  # The Python range is for creating a virtualenv. Leave managed Python
+  # selection to reticulate and the user's existing requirements.
+  list(packages = c(packages, deps$packages), python_version = NULL)
 }
 
-default_version <- numeric_version("2.20")
+tensorflow_dependencies <- function(tf_package) {
+  deps <- list(packages = character(), python_version = NULL)
+  if (startsWith(tf_package, "tf-nightly") || endsWith(tf_package, ".whl"))
+    return(deps)
+
+  # Use the range bounds for compatibility. Leave resolution to pip.
+  terms <- strsplit(tf_package, ",", fixed = TRUE)[[1L]]
+  versions <- extract_numeric_version(terms)
+
+  # ==2.* and ~=2.14 allow later minors, up to the next major release.
+  major_only <- (grepl("==", terms) & is.na(versions[, 2L])) |
+    (grepl("~=", terms) & is.na(versions[, 3L]))
+  before <- function(release)
+    any((major_only & versions[, 1L] < numeric_version(release)[, 1L]) |
+        (!major_only & grepl("<=|==|~=", terms) & versions < release) |
+        (grepl("<[^=]", terms) & versions <= release))
+  after <- function(release)
+    any((grepl("==|>=|~=", terms) & versions > release) |
+        (grepl(">[^=]", terms) & versions >= release))
+
+  if (before("2.18"))
+    deps$packages <- "numpy<2"
+  if (before("2.20"))
+    return(deps)
+
+  # TensorFlow 2.21 dropped TensorBoard and Python 3.9. 2.22 added Python 3.14.
+  if (!before("2.21"))
+    deps$packages <- "tensorboard"
+  minimum <- if (all(is.na(versions)) || after("2.20.0")) ">=3.10" else ">=3.9"
+  maximum <- if (before("2.22")) "<3.14" else "<3.15"
+  deps$python_version <- paste(minimum, maximum, sep = ",")
+
+  # NumPy 2.6 made np.issubdtype a built-in that tf_export can't annotate.
+  # Remove the unpinned restriction once a release includes
+  # https://github.com/tensorflow/tensorflow/pull/131183
+  if (!after("2.22.1"))
+    deps$packages <- c(deps$packages, "numpy<2.6")
+
+  deps
+}
+
+default_version <- numeric_version("2.22")
 
 parse_tensorflow_version <- function(version) {
   # returns unquoted string directly passable to pip, e.g 'tensorflow==2.5.*'
@@ -438,6 +475,7 @@ parse_tensorflow_version <- function(version) {
     return(version)
   }
 
+  version <- gsub("[[:space:]]+", "", version)
   package <- "tensorflow"
   if(grepl(".*(cpu|gpu)$", version)) {
     # append {-cpu,-gpu} suffix to package
@@ -450,10 +488,11 @@ parse_tensorflow_version <- function(version) {
   if(version %in% c("default", ""))
     version <- default_version
 
-  if(nchar(gsub("[^.]", "", version)) < 2L)
+  # Expand bare versions and equality pins only. Inequalities don't accept .*.
+  if (grepl("^(==)?[0-9]+(\\.[0-9]+)?$", version))
     version <- paste0(version, ".*")
 
-  if(!grepl("[><=]", version))
+  if (!grepl("[><=]", version))
     version <- sprintf("==%s", version)
 
   paste0(package, version)
