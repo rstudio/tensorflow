@@ -1,5 +1,8 @@
 # tensorflow (development version)
 
+- On Linux x86-64, `py_require_tensorflow()` and `install_tensorflow()` now
+  select CUDA 13 for standalone TensorFlow 2.22 installations with compatible
+  NVIDIA GPUs, drivers and Python. Other GPU installs keep CUDA 12.
 - `install_tensorflow()` now installs TensorFlow 2.22 by default and selects
   Python 3.10 through 3.14 for new virtual environments.
 - `py_require_tensorflow()` and `install_tensorflow()` explicitly request

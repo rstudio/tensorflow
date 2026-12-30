@@ -51,10 +51,11 @@ only of the package (e.g., \code{"2.4-cpu"})
 \item The full URL or path to a installer binary or python *.whl file.
 }}
 
-\item{envname}{The name, or full path, of the environment in which Python
-packages are to be installed. When \code{NULL} (the default), the active
-environment as set by the \code{RETICULATE_PYTHON_ENV} variable will be used;
-if that is unset, then the \code{r-reticulate} environment will be used.}
+\item{envname}{The name or path of the Python environment to install into.
+Defaults to \code{"r-tensorflow"}. With \code{NULL}, \code{\link[reticulate:py_install]{reticulate::py_install()}}
+uses the active virtualenv or conda environment when available. If a
+reticulate-managed environment is already initialized, specify a persistent
+environment by name or use \code{py_require_tensorflow()}.}
 
 \item{extra_packages}{Additional Python packages to install along with
 TensorFlow.}
@@ -79,7 +80,8 @@ version like \verb{"tensorflow-metal==0.7.*}.}
 packages and reinstall all already installed python packages.}
 
 \item{new_env}{If \code{TRUE}, any existing Python virtual environment and/or
-conda environment specified by \code{envname} is deleted first.}
+conda environment specified by \code{envname} is deleted first. This requires
+a name or path in \code{envname} and cannot be used with \code{envname = NULL}.}
 
 \item{python_version}{Select the Python used to create the virtualenv.
 For TensorFlow 2.22, reticulate selects Python 3.10 through 3.14 by default.
@@ -90,7 +92,7 @@ The Python version must be compatible with the requested TensorFlow version.
 See the TensorFlow system requirements at
 \url{https://www.tensorflow.org/install/pip#system-requirements}}
 
-\item{use_gpu}{On Linux, set to \code{TRUE} to request \code{tensorflow[and-cuda]}
+\item{use_gpu}{On Linux, set to \code{TRUE} to request a CUDA wheel
 or \code{FALSE} for CPU only. The default (\code{NA}) detects whether a GPU is
 available. This argument has no effect on macOS or Windows.}
 }
@@ -115,15 +117,12 @@ In most circumstances, creating a persistent virtual environment by calling
 \code{install_tensorflow()} is no longer necessary. If you select a Python
 environment yourself, \code{py_require_tensorflow()} leaves its packages unchanged.
 
-The \code{py_require_tensorflow()} function can dynamically modify the Python
-requirements to enable usage of a GPU if one is available and usable by the R
-session.
-
 The Python packages registered with \code{py_require()} by
 \code{py_require_tensorflow()}:
 \itemize{
-\item On Linux, a detected GPU selects \code{"tensorflow[and-cuda]"}. CPU-only
-environments use \code{"tensorflow-cpu"} on x86-64 and \code{"tensorflow"} on ARM64.
+\item On Linux, both functions detect NVIDIA GPUs and select a CUDA wheel
+as described below. For CPU use, \code{py_require_tensorflow()} requests
+\code{"tensorflow-cpu"} on x86-64 and \code{"tensorflow"} on ARM64.
 \item On macOS: \code{"tensorflow"} is declared. The default package is not capable
 of using the GPU. To enable TensorFlow usage of the GPU, call
 \code{reticulate::py_require("tensorflow-metal")} before reticulate has
@@ -146,6 +145,37 @@ create a persistent virtual environment. By default, it installs TensorFlow
 affected releases. To include additional optional dependencies, use
 \code{\link[keras3:install_keras]{keras3::install_keras()}}.
 }
+\section{NVIDIA GPUs on Linux}{
+
+For standalone TensorFlow 2.22 installations on Linux x86-64 with
+Python 3.11 through 3.14, both functions select \code{tensorflow-cuda13[and-cuda]}
+when \code{nvidia-smi} reports driver version 580 or later and compute
+capability 7.5 or higher for every GPU. Other GPU installations use
+\code{tensorflow[and-cuda]} (CUDA 12), including on Python 3.10.
+
+Both wheels provide the same Python module. Declare other requirements
+before calling \code{py_require_tensorflow()}. Adding packages that depend on
+\code{tensorflow} later can install both wheels. If you specify your own
+conditions, ensure only one wheel matches. Use a fresh environment to
+switch wheels.
+
+By default, \code{py_require_tensorflow()} respects the TensorFlow distribution
+already declared with reticulate or installed in a selected virtualenv.
+For managed CUDA 13 installs, call \code{py_require_tensorflow()} explicitly
+with reticulate 1.44 or newer. Older versions, automatic registration
+via \code{PY_REQUIRE_TENSORFLOW=yes}, uv constraints, overrides and snapshot
+dates keep the standard wheel.
+
+\code{install_tensorflow()} selects CUDA 13 only for virtualenvs, including
+those detected by \code{method = "auto"}. Conda and environments with
+NVIDIA CUDA 12 wheels keep CUDA 12. Version ranges, \code{extra_packages},
+pip requirements, constraints, upload cutoffs and arguments passed
+through \code{...} also keep the standard wheel.
+
+Both functions keep the standard wheel if the installer detects a
+configuration file (\code{uv.toml} or \code{pip.conf}), regardless of its contents.
+}
+
 \section{Custom Installation}{
  \code{install_tensorflow()} or
 \code{keras3::install_keras()} isn't required to use tensorflow with the

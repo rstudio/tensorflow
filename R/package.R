@@ -40,9 +40,7 @@ tf_v2 <- function() {
 #' @export
 #' @rdname install_tensorflow
 py_require_tensorflow <- function(use_gpu = NA) {
-  # register requirements with py_require()
-  reqs <- get_py_requirements(use_gpu)
-  reticulate::py_require(reqs$packages, reqs$python_version)
+  register_tensorflow_requirements(use_gpu, standalone = TRUE)
 }
 
 .onLoad <- function(libname, pkgname) {
@@ -69,7 +67,8 @@ py_require_tensorflow <- function(use_gpu = NA) {
     Sys.setenv(TF_CPP_MIN_LOG_LEVEL = max(min(cpp_log_opt, 3), 0))
 
   if (tolower(Sys.getenv("PY_REQUIRE_TENSORFLOW")) %in% c("1", "true", "yes")) {
-    py_require_tensorflow()
+    # An importing package may still need to declare its own dependencies.
+    register_tensorflow_requirements(standalone = FALSE)
   }
 
   # delay load tensorflow

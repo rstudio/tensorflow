@@ -23,15 +23,12 @@
 #' `install_tensorflow()` is no longer necessary. If you select a Python
 #' environment yourself, `py_require_tensorflow()` leaves its packages unchanged.
 #'
-#' The `py_require_tensorflow()` function can dynamically modify the Python
-#' requirements to enable usage of a GPU if one is available and usable by the R
-#' session.
-#'
 #' The Python packages registered with `py_require()` by
 #' `py_require_tensorflow()`:
 #'
-#' - On Linux, a detected GPU selects `"tensorflow[and-cuda]"`. CPU-only
-#' environments use `"tensorflow-cpu"` on x86-64 and `"tensorflow"` on ARM64.
+#' - On Linux, both functions detect NVIDIA GPUs and select a CUDA wheel
+#' as described below. For CPU use, `py_require_tensorflow()` requests
+#' `"tensorflow-cpu"` on x86-64 and `"tensorflow"` on ARM64.
 #'
 #' - On macOS: `"tensorflow"` is declared. The default package is not capable
 #' of using the GPU. To enable TensorFlow usage of the GPU, call
@@ -54,6 +51,35 @@
 #' `r default_version` and TensorBoard. It applies the same NumPy limit to the
 #' affected releases. To include additional optional dependencies, use
 #' [`keras3::install_keras()`].
+#'
+#' @section NVIDIA GPUs on Linux:
+#'   For standalone TensorFlow 2.22 installations on Linux x86-64 with
+#'   Python 3.11 through 3.14, both functions select `tensorflow-cuda13[and-cuda]`
+#'   when `nvidia-smi` reports driver version 580 or later and compute
+#'   capability 7.5 or higher for every GPU. Other GPU installations use
+#'   `tensorflow[and-cuda]` (CUDA 12), including on Python 3.10.
+#'
+#'   Both wheels provide the same Python module. Declare other requirements
+#'   before calling `py_require_tensorflow()`. Adding packages that depend on
+#'   `tensorflow` later can install both wheels. If you specify your own
+#'   conditions, ensure only one wheel matches. Use a fresh environment to
+#'   switch wheels.
+#'
+#'   By default, `py_require_tensorflow()` respects the TensorFlow distribution
+#'   already declared with reticulate or installed in a selected virtualenv.
+#'   For managed CUDA 13 installs, call `py_require_tensorflow()` explicitly
+#'   with reticulate 1.44 or newer. Older versions, automatic registration
+#'   via `PY_REQUIRE_TENSORFLOW=yes`, uv constraints, overrides and snapshot
+#'   dates keep the standard wheel.
+#'
+#'   `install_tensorflow()` selects CUDA 13 only for virtualenvs, including
+#'   those detected by `method = "auto"`. Conda and environments with
+#'   NVIDIA CUDA 12 wheels keep CUDA 12. Version ranges, `extra_packages`,
+#'   pip requirements, constraints, upload cutoffs and arguments passed
+#'   through `...` also keep the standard wheel.
+#'
+#'   Both functions keep the standard wheel if the installer detects a
+#'   configuration file (`uv.toml` or `pip.conf`), regardless of its contents.
 #'
 #' @section Custom Installation: `install_tensorflow()` or
 #'   `keras3::install_keras()` isn't required to use tensorflow with the
@@ -117,6 +143,12 @@
 #'
 #'   + The full URL or path to a installer binary or python *.whl file.
 #'
+#' @param envname The name or path of the Python environment to install into.
+#'   Defaults to `"r-tensorflow"`. With `NULL`, [reticulate::py_install()]
+#'   uses the active virtualenv or conda environment when available. If a
+#'   reticulate-managed environment is already initialized, specify a persistent
+#'   environment by name or use `py_require_tensorflow()`.
+#'
 #' @param extra_packages Additional Python packages to install along with
 #'   TensorFlow.
 #'
@@ -147,9 +179,10 @@
 #'   packages and reinstall all already installed python packages.
 #'
 #' @param new_env If `TRUE`, any existing Python virtual environment and/or
-#'   conda environment specified by `envname` is deleted first.
+#'   conda environment specified by `envname` is deleted first. This requires
+#'   a name or path in `envname` and cannot be used with `envname = NULL`.
 #'
-#' @param use_gpu On Linux, set to `TRUE` to request `tensorflow[and-cuda]`
+#' @param use_gpu On Linux, set to `TRUE` to request a CUDA wheel
 #'   or `FALSE` for CPU only. The default (`NA`) detects whether a GPU is
 #'   available. This argument has no effect on macOS or Windows.
 #'
@@ -179,6 +212,8 @@ function(method = c("auto", "virtualenv", "conda"),
          python_version = NULL) {
 
   method <- match.arg(method)
+  if (is.null(envname) && new_env)
+    stop("Specify an environment name or path in 'envname' when 'new_env = TRUE'.")
 
   # verify 64-bit
   if (.Machine$sizeof.pointer != 8) {
@@ -202,57 +237,47 @@ function(method = c("auto", "virtualenv", "conda"),
 
   }
 
-
-  can_use_gpu <- FALSE
-  if (is.null(cuda)) {
-
-    has_nvidia_gpu <- function() {
-      lspci_listed <- tryCatch(
-        {
-          lspci <- system("lspci", intern = TRUE, ignore.stderr = TRUE)
-          any(grepl("nvidia", lspci, ignore.case = TRUE))
-        },
-        warning = function(w) FALSE,
-        error = function(e) FALSE
-      )
-
-      if (lspci_listed)
-        return(TRUE)
-
-      # lspci doens't list GPUs on WSL Linux, but nvidia-smi does.
-      nvidia_smi_listed <- tryCatch(
-        system("nvidia-smi -L", intern = TRUE),
-        warning = function(w) character(),
-        error = function(e) character()
-      )
-      if (isTRUE(any(grepl("^GPU [0-9]: ", nvidia_smi_listed))))
-        return(TRUE)
-      FALSE
-    }
-
-    can_use_gpu <-
-      is_linux() &&
-      (version %in% c("default", "release") ||
-         isTRUE(extract_numeric_version(version) >= "2.14")) &&
-      has_nvidia_gpu()
-
-    cuda <- can_use_gpu
-
-  }
+  # py_install() would forward only packages to py_require(), dropping
+  # pip options and potentially the TensorFlow requirement itself.
+  config <- if (is.null(envname) && reticulate::py_available()) reticulate::py_config()
+  if (isTRUE(config$ephemeral))
+    stop("Use py_require_tensorflow() for a managed environment or specify a persistent envname.")
 
   tf_package_spec <- parse_tensorflow_version(version)
-
-  if(isTRUE(cuda) && !grepl("^.*\\.whl$", tf_package_spec)) {
-    tf_package_spec <- sub("([^=<>!]*)(.*)", "\\1[and-cuda]\\2",
-                           tf_package_spec)
-  }
-
   deps <- tensorflow_dependencies(tf_package_spec)
-  packages <- unique(c(
-    tf_package_spec,
-    deps$packages,
-    as.character(extra_packages)
-  ))
+
+  if (is.null(cuda)) {
+    supported <- !endsWith(tf_package_spec, ".whl") &&
+      (tf_package_spec == "tensorflow" || isTRUE(extract_numeric_version(tf_package_spec) >= "2.14"))
+    cuda <- if (supported) NA else FALSE
+  }
+  if (startsWith(tf_package_spec, "tensorflow-cpu"))
+    cuda <- FALSE
+  cuda <- detect_cuda(cuda)
+
+  # Match py_install(envname = NULL) before inspecting the target. Leave
+  # an active Conda environment to reticulate, including its choice of conda.
+  if (is_linux() && is.null(envname)) {
+    config <- config %||% tryCatch(reticulate::py_discover_config(), error = function(e) NULL)
+    if (length(config$prefix) && !isTRUE(config$ephemeral) &&
+        reticulate::virtualenv_exists(config$prefix)) {
+      envname <- config$prefix
+      method <- "virtualenv"
+    } else if (method != "conda" && !isTRUE(as.logical(config$conda))) {
+      envname <- Sys.getenv("RETICULATE_PYTHON_ENV", unset = "r-reticulate")
+    }
+  }
+  current <- if (is_linux() && method != "conda" && !new_env)
+    tensorflow_virtualenv(envname)
+
+  # Conda activation or custom pip arguments can add other requirements.
+  wheels <- tensorflow_wheels(
+    tf_package_spec, cuda, existing = c(extra_packages, current$packages),
+    standalone = !length(extra_packages) && ...length() == 0L &&
+      !has_custom_requirements("pip", current) &&
+      targets_virtualenv(method, envname, conda, new_env, current)
+  )
+  packages <- unique(c(wheels, deps$packages, as.character(extra_packages)))
 
   if (isTRUE(metal)) repeat {
     tf_ver <- extract_numeric_version(tf_package_spec)
@@ -314,10 +339,19 @@ function(method = c("auto", "virtualenv", "conda"),
   # now ignored, superseded by `cuda`
   py_install_args$configure_cudnn <- NULL
 
+  # Older reticulate versions strip quotes from package names. Preserve
+  # the Python markers by passing each requirement as a quoted pip argument.
+  if (length(wheels) == 2L) {
+    py_install_args$method <- "virtualenv"
+    py_install_args$packages <- deps$packages
+    py_install_args$pip_options <- shQuote(wheels)
+  }
   do.call(reticulate::py_install, py_install_args)
 
   if(is_string(metal)) {
     py_install_args$packages <- metal
+    if (length(wheels) == 2L)
+      py_install_args$pip_options <- NULL
     tryCatch(do.call(reticulate::py_install, py_install_args),
              error = function(e) {
                message(e)
@@ -328,10 +362,8 @@ function(method = c("auto", "virtualenv", "conda"),
              })
   }
 
-  if(cuda && is_linux()) {
-    configure_nvidia_symlinks(envname = envname)
-    configure_ptxas_symlink(envname = envname)
-  }
+  if (cuda > 0L && is_linux() && method != "conda")
+    configure_cuda_symlinks(tensorflow_virtualenv(envname))
 
   cat("\nInstallation complete.\n\n")
 
@@ -344,72 +376,64 @@ function(method = c("auto", "virtualenv", "conda"),
 }
 
 
-has_gpu <- function() {
-
-  has_nvidia_gpu <- function() {
-
-    # oop <- options(warn = 2L)
-    # on.exit(options(oop), add = TRUE)
-
-    lspci_listed <- tryCatch(
-      {
-        lspci <- system("lspci", intern = TRUE, ignore.stderr = TRUE)
-        any(grepl("nvidia", lspci, ignore.case = TRUE))
-      },
-      warning = function(w) FALSE,
-      error = function(e) FALSE
-    )
-
-    if (lspci_listed)
-      return(TRUE)
-
-    # lspci doens't list GPUs on WSL Linux, but nvidia-smi does.
-    nvidia_smi_listed <- tryCatch(
-      system("nvidia-smi -L", intern = TRUE, ignore.stderr = TRUE),
-      warning = function(w) character(),
-      error = function(e) character()
-    )
-    if (isTRUE(any(grepl("^GPU [0-9]: ", nvidia_smi_listed))))
-      return(TRUE)
-
-    FALSE
-  }
-
-  is_linux() && has_nvidia_gpu()
-
+register_tensorflow_requirements <- function(use_gpu = NA, standalone) {
+  packages <- if (is_linux())
+    linux_tensorflow_requirements(use_gpu, standalone)
+  else
+    "tensorflow"
+  deps <- tensorflow_dependencies("tensorflow")
+  # Leave managed Python selection to reticulate.
+  reticulate::py_require(c(packages, deps$packages))
 }
 
 
-get_py_requirements <- function(use_gpu = NA) {
-  packages <- "tensorflow"
-
-  if(is_linux()) {
-    if(is.na(use_gpu))
-      use_gpu <- has_gpu()
-
-    if(use_gpu) {
-      packages <- "tensorflow[and-cuda]"
-    } else if (Sys.info()[["machine"]] == "x86_64") {
-      # Linux ARM64 CPU wheels are published under tensorflow.
-      packages <- "tensorflow-cpu"
-    }
-
-  } else if (is_mac_arm64()) {
-
-    use_gpu <- FALSE
-    # https://pypi.org/project/tensorflow-metal/#history
-    # https://pypi.org/project/tensorflow-macos/#history
-    if (use_gpu) {
-      packages <- c("tensorflow", "tensorflow-metal")
-    }
-
+linux_tensorflow_requirements <- function(use_gpu, standalone) {
+  manifest <- reticulate::py_require()
+  projects <- requirement_names(manifest$packages)
+  paired <- all(cuda13_wheels() %in% manifest$packages)
+  # py_require() is additive. A plain request cannot remove a CUDA extra.
+  if (isFALSE(use_gpu)) {
+    standard <- manifest$packages[projects == "tensorflow"]
+    if (paired || "tensorflow-cuda13" %in% projects ||
+        any(grepl("\\[[^]]*\\band[-._]+cuda\\b", standard, ignore.case = TRUE)))
+      stop("CUDA dependencies have already been requested. For CPU only, start ",
+           "a fresh R session with PY_REQUIRE_TENSORFLOW unset.")
   }
+  if (paired)
+    return(NULL)
 
-  deps <- tensorflow_dependencies(packages[[1L]])
-  # The Python range is for creating a virtualenv. Leave managed Python
-  # selection to reticulate and the user's existing requirements.
-  list(packages = c(packages, deps$packages), python_version = NULL)
+  # Reticulate checks declared packages even in a user-selected virtualenv.
+  # Keep the user's choice. Only look for an installed wheel on an explicit
+  # call, never during namespace loading.
+  distributions <- c("tensorflow", "tensorflow-cpu", "tensorflow-cuda13")
+  declared <- intersect(distributions, projects)
+  current <- if (standalone && !length(declared) && !reticulate::py_available())
+    tensorflow_virtualenv(reticulate::py_discover_config()$prefix)
+  installed <- intersect(distributions, current$packages)
+  chosen <- c(declared, installed)
+  # A declared wheel already has a requirement. Only add an installed one.
+  if (is.na(use_gpu) && "tensorflow-cpu" %in% chosen)
+    return(installed)
+
+  cuda <- detect_cuda(use_gpu)
+  if (cuda > 0L && "tensorflow-cuda13" %in% chosen)
+    return("tensorflow-cuda13[and-cuda]")
+  if (is.na(use_gpu) && cuda == 0L && length(chosen))
+    return(installed)
+
+  package <- "tensorflow"
+  if (cuda == 0L && Sys.info()[["machine"]] == "x86_64" && !"tensorflow" %in% chosen)
+    package <- "tensorflow-cpu"
+
+  # Earlier reticulate releases use uv run, which can also read project
+  # configuration. uv tool run only uses system and user configuration.
+  tensorflow_wheels(
+    package, cuda, existing = c(manifest$packages, current$packages),
+    standalone = standalone && as.package_version(getNamespaceVersion("reticulate")) >= "1.44" &&
+      is.null(manifest$exclude_newer) && !has_custom_requirements("uv")
+  )
 }
+
 
 tensorflow_dependencies <- function(tf_package) {
   deps <- list(packages = character(), python_version = NULL)
@@ -507,132 +531,4 @@ extract_numeric_version <- function(x, strict = FALSE) {
   x <- sub("^\\.+", "", x)
   x <- sub("\\.+$", "", x)
   numeric_version(x, strict = strict)
-}
-
-
-python_module_dir <- function(python, module, stderr = TRUE) {
-
-  force(python)
-  py_cmd <- sprintf("import %s; print(%1$s.__file__)", module)
-
-  module_file <- suppressWarnings(system2(
-    python, c("-c", shQuote(py_cmd)),
-    stdout = TRUE, stderr = stderr))
-
-  if (!is.null(attr(module_file, "status")) ||
-      !is_string(module_file) ||
-      !file.exists(module_file))
-    return()
-
-  dirname(module_file)
-
-}
-
-
-configure_nvidia_symlinks <- function(envname) {
-  if(!is_linux()) return()
-  python <- reticulate::virtualenv_python(envname)
-
-  nvidia_path <- python_module_dir(python, "nvidia")
-  if(is.null(nvidia_path)) return()
-  # "~/.virtualenvs/r-tensorflow/lib/python3.9/site-packages/nvidia/cudnn"
-
-  nvidia_sos <- Sys.glob(paste0(nvidia_path, "/*/lib/*.so*"))
-  if(!length(nvidia_sos)) return()
-  # [1] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cublas/lib/libcublas.so.12"
-  # [2] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cublas/lib/libcublasLt.so.12"
-  # [3] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cublas/lib/libnvblas.so.12"
-  # [4] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libcheckpoint.so"
-  # [5] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libcupti.so.12"
-  # [6] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libnvperf_host.so"
-  # [7] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libnvperf_target.so"
-  # [8] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_cupti/lib/libpcsamplingutil.so"
-  # [9] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.3"
-  # [10] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12"
-  # [11] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cuda_runtime/lib/libcudart.so.12"
-  # [12] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn.so.8"
-  # [13] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_adv_infer.so.8"
-  # [14] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_adv_train.so.8"
-  # [15] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_cnn_infer.so.8"
-  # [16] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_cnn_train.so.8"
-  # [17] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_ops_infer.so.8"
-  # [18] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cudnn/lib/libcudnn_ops_train.so.8"
-  # [19] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cufft/lib/libcufft.so.11"
-  # [20] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cufft/lib/libcufftw.so.11"
-  # [21] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/curand/lib/libcurand.so.10"
-  # [22] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cusolver/lib/libcusolver.so.11"
-  # [23] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cusolver/lib/libcusolverMg.so.11"
-  # [24] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/cusparse/lib/libcusparse.so.12"
-  # [25] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/nccl/lib/libnccl.so.2"
-  # [26] "~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/nvidia/nvjitlink/lib/libnvJitLink.so.12"
-  ## we don't need *all* of these, but as of 2.16, in addition to cudnn, we need
-  ## libcusparse.so.12 libnvJitLink.so.12 libcusolver.so.11 libcufft.so.11 libcublasLt.so.12 libcublas.so.12
-  ## We symlink all of them to (try to be) future proof
-
-  # "~/.virtualenvs/r-tensorflow/lib/python3.9/site-packages/tensorflow"
-  tf_lib_path <- python_module_dir(python, "tensorflow", stderr = FALSE)
-
-  from <- sub("^.*/site-packages/", "../", nvidia_sos)
-  to <- file.path(tf_lib_path, basename(nvidia_sos))
-  writeLines("creating symlinks:")
-  writeLines(paste("-", shQuote(to), "->", shQuote(from)))
-  # creating symlinks:
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcublas.so.12' -> '../nvidia/cublas/lib/libcublas.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcublasLt.so.12' -> '../nvidia/cublas/lib/libcublasLt.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvblas.so.12' -> '../nvidia/cublas/lib/libnvblas.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcheckpoint.so' -> '../nvidia/cuda_cupti/lib/libcheckpoint.so'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcupti.so.12' -> '../nvidia/cuda_cupti/lib/libcupti.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvperf_host.so' -> '../nvidia/cuda_cupti/lib/libnvperf_host.so'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvperf_target.so' -> '../nvidia/cuda_cupti/lib/libnvperf_target.so'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libpcsamplingutil.so' -> '../nvidia/cuda_cupti/lib/libpcsamplingutil.so'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvrtc-builtins.so.12.3' -> '../nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.3'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvrtc.so.12' -> '../nvidia/cuda_nvrtc/lib/libnvrtc.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudart.so.12' -> '../nvidia/cuda_runtime/lib/libcudart.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn.so.8' -> '../nvidia/cudnn/lib/libcudnn.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_adv_infer.so.8' -> '../nvidia/cudnn/lib/libcudnn_adv_infer.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_adv_train.so.8' -> '../nvidia/cudnn/lib/libcudnn_adv_train.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_cnn_infer.so.8' -> '../nvidia/cudnn/lib/libcudnn_cnn_infer.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_cnn_train.so.8' -> '../nvidia/cudnn/lib/libcudnn_cnn_train.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_ops_infer.so.8' -> '../nvidia/cudnn/lib/libcudnn_ops_infer.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcudnn_ops_train.so.8' -> '../nvidia/cudnn/lib/libcudnn_ops_train.so.8'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcufft.so.11' -> '../nvidia/cufft/lib/libcufft.so.11'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcufftw.so.11' -> '../nvidia/cufft/lib/libcufftw.so.11'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcurand.so.10' -> '../nvidia/curand/lib/libcurand.so.10'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcusolver.so.11' -> '../nvidia/cusolver/lib/libcusolver.so.11'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcusolverMg.so.11' -> '../nvidia/cusolver/lib/libcusolverMg.so.11'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libcusparse.so.12' -> '../nvidia/cusparse/lib/libcusparse.so.12'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnccl.so.2' -> '../nvidia/nccl/lib/libnccl.so.2'
-  # - '~/.virtualenvs/r-tensorflow/lib/python3.10/site-packages/tensorflow/libnvJitLink.so.12' -> '../nvidia/nvjitlink/lib/libnvJitLink.so.12'
-  # - '~/.virtualenvs/r-tensorflow/bin/ptxas' -> '../../lib/python3.10/site-packages/nvidia/cuda_nvcc/bin/ptxas'
-  file.symlink(from = from, to = to)
-
-}
-
-configure_ptxas_symlink <- function(envname = "r-tensorflow") {
-  if(!is_linux()) return()
-  python <- reticulate::virtualenv_python(envname)
-
-  nvcc_path <- python_module_dir(python, "nvidia.cuda_nvcc")
-  if(is.null(nvcc_path)) return()
-
-  # configure a link so that ptxas can be found on the PATH
-  # when the venv is activated.
-  # https://discuss.tensorflow.org/t/tensorflow-version-2-16-just-released/23140/6#resolving-the-ptxas-issue-3
-  nvcc_bins <- Sys.glob(file.path(nvcc_path, "bin/*"))
-  if(!length(nvcc_bins)) return()
-  # "~/.virtualenvs/r-tensorflow/lib/python3.9/site-packages/nvidia/cuda_nvcc/bin/ptxas"
-
-  to <- file.path(dirname(python), basename(nvcc_bins))
-  # "~/.virtualenvs/r-tensorflow/bin/ptxas"
-
-  # fs::path_rel(nvcc_bins, to)
-  from <- sub(dirname(dirname(python)), "../..", nvcc_bins)
-  # "../../lib/python3.9/site-packages/nvidia/cuda_nvcc/bin/ptxas"
-
-  # writeLines("creating symlinks:")
-  writeLines(paste("-", shQuote(to), "->", shQuote(from)))
-  # '~/.virtualenvs/r-tensorflow/bin/ptxas' -> '../../lib/python3.9/site-packages/nvidia/cuda_nvcc/bin/ptxas'
-
-  file.symlink(from = from, to = to)
-
 }
